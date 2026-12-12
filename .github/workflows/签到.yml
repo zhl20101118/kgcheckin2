@@ -1,10 +1,11 @@
+# 每天只跑 2 次：00:10 主跑，02:50 兜底（GitHub 队列高峰期首条可能被大幅延后）。
+# 广告领取已改为「每天只领 1 次、领到即停」，单次运行请求数从 11 次降到 4 次。
 name: 签到
 on:
   workflow_dispatch:
   schedule:
     - cron: '10 16 * * *'
-    - cron: '20 16 * * *'
-    - cron: '30 16 * * *'
+    - cron: '50 18 * * *'
 permissions:
   contents: read
   actions: write
@@ -34,7 +35,7 @@ jobs:
         if: ${{ steps.cache-npm.outputs.cache-hit != 'true' }}
       - name: 随机延迟
         if: ${{ github.event_name == 'schedule' }}
-        run: sleep $((RANDOM % 3600))
+        run: sleep $((RANDOM % 600))
       - name: 执行签到
         run: npm run main
         env:

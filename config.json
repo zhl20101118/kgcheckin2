@@ -1,5 +1,6 @@
 {
   "_说明": "本文件由网页控制台读写；GitHub Actions 每次签到都会读取它，改完下次运行即生效。",
+  "_ad说明": "maxTimes = 每天最多请求几次「看广告领1天VIP」，默认 1（每天只需 +1 天，领到即停）。调大只会增加风控暴露面，不建议超过 2。",
   "tasks": {
     "listen": true,
     "ad": true,
@@ -7,7 +8,7 @@
     "upgrade": true
   },
   "ad": {
-    "maxTimes": 8,
+    "maxTimes": 1,
     "intervalMinSec": 25,
     "intervalMaxSec": 35
   },

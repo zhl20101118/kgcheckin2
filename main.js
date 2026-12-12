@@ -1,10 +1,34 @@
+import fs from "node:fs";
 import { printBlue, printGreen, printMagenta, printRed, printYellow } from "./utils/colorOut.js";
 import { hasSecretWriteToken, setRepoSecret } from "./utils/githubSecrets.js";
 import { maskDisplayName, maskIdentifier, sanitizeForLog, summarizeResponse } from "./utils/safeLog.js";
 import { sendNotify } from "./utils/notify.js";
 import { buildCheckinReport } from "./utils/notifyFormat.js";
-import { close_api, daysUntil, delay, parseVipTime, send, startService, waitForApi } from "./utils/utils.js";
+import { close_api, daysUntil, parseVipTime, send, startService, waitForApi } from "./utils/utils.js";
 import { buildCookieHeader, ensureDfid } from "./utils/dfid.js";
+
+/**
+ * 读取仓库根目录 config.json（由网页控制台写入，改完下次运行生效）。
+ * 缺文件/字段异常时回落到最保守的默认值：每天只领 1 次。
+ */
+function loadConfig() {
+  const fallback = { adMaxTimes: 1, adIntervalMinSec: 25, adIntervalMaxSec: 35 }
+  try {
+    const raw = fs.readFileSync(new URL("./config.json", import.meta.url), "utf-8")
+    const cfg = JSON.parse(raw)
+    const ad = cfg?.ad || {}
+    const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d)
+    const minSec = Math.max(0, num(ad.intervalMinSec, 25))
+    return {
+      // 每天只需 1 天，默认只请求 1 次；面板可调，上限 8（不建议调大）
+      adMaxTimes: Math.max(1, Math.min(8, num(ad.maxTimes, 1))),
+      adIntervalMinSec: minSec,
+      adIntervalMaxSec: Math.max(minSec, num(ad.intervalMaxSec, 35)),
+    }
+  } catch (e) {
+    return fallback
+  }
+}
 
 /**
  * 构造接口错误详情，便于排查：
@@ -31,6 +55,9 @@ async function main() {
     throw new Error("未配置")
   }
   const userinfo = JSON.parse(USERINFO)
+
+  // 读取控制台写入的配置（广告领取次数上限、间隔）
+  const config = loadConfig()
 
   // 启动服务并等待就绪（避免冷启动竞态导致首个请求失败）
   const api = startService()
@@ -78,7 +105,7 @@ async function main() {
             nickname: safeUserId,
             status: '失败',
             listen: '账号不存在',
-            vipClaim: '0/8',
+            vipClaim: `0/${config.adMaxTimes}`,
             vipExpiry: '未知',
             dayVip: '-',
             upgrade: '-',
@@ -127,19 +154,24 @@ async function main() {
         printYellow("开始领取VIP...")
         let claimCount = 0
         let claimTotal = 0
-        for (let i = 1; i <= 8; i++) {
+        let adNeedsVerify = false
+        for (let i = 1; i <= config.adMaxTimes; i++) {
           // ad获取vip
           const ad = await send(`/youth/vip?timestrap=${Date.now()}`, "GET", headers)
           claimTotal = i
           if (ad.status === 1) {
             printGreen(`第${i}次领取成功`)
             claimCount++
-            if (i != 8) {
-              // 25~35 秒随机间隔，降低固定节奏被风控识别的概率
-              await delay(25000 + Math.floor(Math.random() * 10000))
-            }
+            // 广告每天只需领 1 天：领到即停，不重复请求，降低风控暴露面
+            break
           } else if (ad.error_code === 30002) {
             printGreen("今天次数已用光")
+            break
+          } else if (ad.error_code === 20028) {
+            // 20028 = 本次请求需要人机验证（设备指纹/IP 风控），不是账号异常。
+            // 记警告、不判失败，避免工作流每天红叉；需要时在官方客户端手动领一次可解除
+            printYellow("广告领取需人工验证（20028），本次跳过")
+            adNeedsVerify = true
             break
           } else {
             printRed(`第${i}次领取失败`)
@@ -229,9 +261,10 @@ async function main() {
 
         notifyResults.push({
           nickname: safeNickname,
-          status: listenStatus === '失败' || claimCount === 0 ? '部分失败' : '成功',
+          // 打卡是否成功以 listen 为准；广告那 1 天是额外收益，拿不到不算失败
+          status: listenStatus === '失败' ? '部分失败' : '成功',
           listen: listenStatus,
-          vipClaim: `${claimCount}/${claimTotal}`,
+          vipClaim: adNeedsVerify ? `${claimCount}/${claimTotal}(需人工验证)` : `${claimCount}/${claimTotal}`,
           dayVip: dayVipStatus,
           upgrade: upgradeStatus,
           vipExpiry,
@@ -246,7 +279,7 @@ async function main() {
             nickname: safeUserId,
             status: '失败',
             listen: '异常',
-            vipClaim: '0/8',
+            vipClaim: `0/${config.adMaxTimes}`,
             vipExpiry: '未知',
             dayVip: '-',
             upgrade: '-',
