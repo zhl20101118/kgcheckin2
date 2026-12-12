@@ -12,7 +12,7 @@ import { buildCookieHeader, ensureDfid } from "./utils/dfid.js";
  * 缺文件/字段异常时回落到最保守的默认值：每天只领 1 次。
  */
 function loadConfig() {
-  const fallback = { adMaxTimes: 1, adIntervalMinSec: 25, adIntervalMaxSec: 35 }
+  const fallback = { adMaxTimes: 1, adIntervalMinSec: 25, adIntervalMaxSec: 35, adEnabled: true, listenEnabled: true }
   try {
     const raw = fs.readFileSync(new URL("./config.json", import.meta.url), "utf-8")
     const cfg = JSON.parse(raw)
@@ -24,6 +24,9 @@ function loadConfig() {
       adMaxTimes: Math.max(1, Math.min(8, num(ad.maxTimes, 1))),
       adIntervalMinSec: minSec,
       adIntervalMaxSec: Math.max(minSec, num(ad.intervalMaxSec, 35)),
+      // 面板上的任务开关：只有显式写成 false 才关闭，缺字段一律视为开启
+      adEnabled: cfg?.tasks?.ad !== false,
+      listenEnabled: cfg?.tasks?.listen !== false,
     }
   } catch (e) {
     return fallback
@@ -132,12 +135,23 @@ async function main() {
           }
         }
 
+        // 到账核对基线：领取前先记一次 svip 到期日。结束后再读一次，
+        // 两次之差就是「本次运行真实到账几天」，用来判断剩余天数到底有没有 +1。
+        const beforeVip = await send(`/user/vip/detail?timestrap=${Date.now()}`, "GET", headers)
+        const svipEndBefore = (beforeVip?.status === 1 && Array.isArray(beforeVip?.data?.busi_vip))
+          ? (beforeVip.data.busi_vip.find(v => v?.product_type === 'svip')?.vip_end_time || null)
+          : null
+
         // 开始听歌
         printYellow(`开始听歌领取VIP...`)
+        let listenStatus = '未知'
+        if (!config.listenEnabled) {
+          printYellow("听歌任务已在控制台关闭，跳过")
+          listenStatus = '已关闭'
+        } else {
         // 听歌获取vip
         const listen = await send(`/youth/listen/song?timestrap=${Date.now()}`, "GET", headers)
 
-        let listenStatus = '未知'
         if (listen.status === 1) {
           printGreen("听歌领取成功")
           listenStatus = '成功'
@@ -150,12 +164,15 @@ async function main() {
           listenStatus = '失败'
           hasError = true
         }
+        }
 
         printYellow("开始领取VIP...")
         let claimCount = 0
         let claimTotal = 0
         let adNeedsVerify = false
-        for (let i = 1; i <= config.adMaxTimes; i++) {
+        const adMaxTimes = config.adEnabled ? config.adMaxTimes : 0
+        if (!config.adEnabled) printYellow("看广告任务已在控制台关闭，跳过")
+        for (let i = 1; i <= adMaxTimes; i++) {
           // ad获取vip
           const ad = await send(`/youth/vip?timestrap=${Date.now()}`, "GET", headers)
           claimTotal = i
@@ -186,7 +203,11 @@ async function main() {
 
         // 先查 VIP 明细（/user/vip/detail），busi_vip 数组含 svip/tvip/dvip/qvip 等多项
         // 决策规则：svip 仍在有效期内 → 无需领取/升级；tvip 有效 → 直接升级；都过期 → 领取+升级
-        let vip_details = await send(`/user/vip/detail?timestrap=${Date.now()}`, "GET", headers)
+        // 只有本次真的领到东西才重新查一次；什么都没领到就直接用基线，省一次请求
+        const claimedSomething = listenStatus === '成功' || claimCount > 0
+        let vip_details = claimedSomething
+          ? await send(`/user/vip/detail?timestrap=${Date.now()}`, "GET", headers)
+          : beforeVip
         let busiVip = (vip_details?.status === 1 && Array.isArray(vip_details?.data?.busi_vip)) ? vip_details.data.busi_vip : []
         const activeVipOf = (type) => busiVip.find(v => v?.product_type === type && v?.is_vip === 1 && (parseVipTime(v?.vip_end_time)?.getTime() || 0) > Date.now())
         let activeSvip = activeVipOf('svip')
@@ -260,6 +281,22 @@ async function main() {
           printRed("VIP到期时间获取失败\n")
           errorMsg[`${safeNickname} vip_details`] = summarizeResponse(vip_details)
           hasError = true
+        }
+
+        // 到账核对：领取前后 svip 到期日相差几天，就是本次真实到账天数。
+        // 到账 2 天 = 剩余 +1（目标）；到账 1 天 = 只保本；到账 0 天 = 今天早就领完了。
+        if (svipEndBefore && preferred && preferred.product_type === 'svip') {
+          const t0 = parseVipTime(svipEndBefore)?.getTime() || 0
+          const t1 = parseVipTime(preferred.vip_end_time)?.getTime() || 0
+          const gain = t0 && t1 ? Math.round((t1 - t0) / 86400000) : 0
+          const parts = [`听歌 ${listenStatus}`, `广告 ${claimCount}/${claimTotal || 0}`]
+          if (gain >= 2) {
+            printGreen(`本次到账 +${gain} 天（${parts.join('，')}）→ 剩余天数 +${gain - 1}，目标达成\n`)
+          } else if (gain === 1) {
+            printYellow(`本次到账 +1 天（${parts.join('，')}）→ 剩余天数持平${adNeedsVerify ? '，缺的是广告那 1 天（账号受限 20028）' : ''}\n`)
+          } else {
+            printYellow(`本次到账 +0 天（${parts.join('，')}）→ 今天已无需再领\n`)
+          }
         }
 
         notifyResults.push({
