@@ -168,9 +168,12 @@ async function main() {
             printGreen("今天次数已用光")
             break
           } else if (ad.error_code === 20028) {
-            // 20028 = 本次请求需要人机验证（设备指纹/IP 风控），不是账号异常。
-            // 记警告、不判失败，避免工作流每天红叉；需要时在官方客户端手动领一次可解除
-            printYellow("广告领取需人工验证（20028），本次跳过")
+            // 20028 实测返回：msg=「账号存在安全风险，已被限制。如果您被系统误判，请点击申诉。」
+            // 这是平台对该账号「看广告领VIP」入口的限制（换设备指纹、换出口 IP 均无效），
+            // 脚本无法绕过，只能 App 内申诉或手动领取。记警告、不判失败，避免每天红叉。
+            const limitMsg = String(ad?.msg || ad?.error_msg || '').trim()
+            printYellow(`广告领取被平台限制（20028）${limitMsg ? `：${limitMsg}` : ''}`)
+            printYellow("→ 该限制绑定账号，脚本无法绕过；需在酷狗 App 申诉或手动领取这 1 天")
             adNeedsVerify = true
             break
           } else {
@@ -264,7 +267,7 @@ async function main() {
           // 打卡是否成功以 listen 为准；广告那 1 天是额外收益，拿不到不算失败
           status: listenStatus === '失败' ? '部分失败' : '成功',
           listen: listenStatus,
-          vipClaim: adNeedsVerify ? `${claimCount}/${claimTotal}(需人工验证)` : `${claimCount}/${claimTotal}`,
+          vipClaim: adNeedsVerify ? `${claimCount}/${claimTotal}(账号受限)` : `${claimCount}/${claimTotal}`,
           dayVip: dayVipStatus,
           upgrade: upgradeStatus,
           vipExpiry,
