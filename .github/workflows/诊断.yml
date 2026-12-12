@@ -18,7 +18,11 @@ jobs:
           node-version: 24
       - name: 安装依赖
         run: npm run install
-      - name: 逐条渠道诊断
+      - name: 风控维度诊断（设备 vs 账号）
+        run: node tools/probe_risk.mjs
+        env:
+          USERINFO: ${{ secrets.USERINFO }}
+      - name: 各渠道净增诊断
         run: node tools/probe_gain.mjs
         env:
           USERINFO: ${{ secrets.USERINFO }}
